@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import SwiftUI
 
 enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
-    case captureArea, captureScreen, record, addNote
+    case captureArea, captureScreen, record, addNote, flow
 
     var id: Self { self }
 
@@ -13,6 +13,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .captureScreen: "Capture Screen"
         case .record: "Record Screen"
         case .addNote: "Add Note"
+        case .flow: "Start or Finish Flow"
         }
     }
 
@@ -22,6 +23,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .captureScreen: nil
         case .record: Shortcut(keyCode: kVK_ANSI_R, modifiers: [.control, .shift], key: "R")
         case .addNote: Shortcut(keyCode: kVK_ANSI_N, modifiers: [.control, .shift], key: "N")
+        case .flow: nil
         }
     }
 }

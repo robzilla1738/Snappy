@@ -10,6 +10,12 @@ struct CaptureImage: View {
     @State private var image: CGImage?
     @State private var hasFailed = false
 
+    private static let thumbnails: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+
     var body: some View {
         ZStack {
             Rectangle().fill(.quaternary)
@@ -30,15 +36,29 @@ struct CaptureImage: View {
             }
         }
         .task(id: capture.url) {
+            hasFailed = false
+            image = nil
             do {
-                image = try await Self.load(capture, maxPixelSize: maxPixelSize)
+                let key = "\(maxPixelSize):\(capture.id)" as NSString
+                if let cached = Self.thumbnails.object(forKey: key) {
+                    image = cached
+                    return
+                }
+                let result = try await Self.load(capture, maxPixelSize: maxPixelSize)
+                try Task.checkCancellation()
+                if maxPixelSize <= 400 {
+                    Self.thumbnails.setObject(result, forKey: key, cost: result.bytesPerRow * result.height)
+                }
+                image = result
             } catch {
-                hasFailed = true
+                if !Task.isCancelled { hasFailed = true }
             }
         }
+        .onDisappear { image = nil }
     }
 
     @concurrent private nonisolated static func load(_ capture: Capture, maxPixelSize: Int) async throws -> CGImage {
+        try Task.checkCancellation()
         if capture.isVideo {
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: capture.url))
             generator.appliesPreferredTrackTransform = true
@@ -48,6 +68,7 @@ struct CaptureImage: View {
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(capture.url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)

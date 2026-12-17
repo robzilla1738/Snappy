@@ -6,13 +6,14 @@ final class DirectoryWatcher {
     fileprivate let onChange: () -> Void
     private var stream: FSEventStreamRef?
 
-    init(url: URL, onChange: @escaping () -> Void) {
+    init(url: URL, ignoringOwnChanges: Bool = false, onChange: @escaping () -> Void) {
         self.onChange = onChange
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
         // Changes are gathered for half a second, so a burst of writes is reported once.
         let stream = FSEventStreamCreate(
             nil, directoryChanged, &context, [url.path] as CFArray,
-            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5, FSEventStreamCreateFlags(kFSEventStreamCreateFlagNone)
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5,
+            FSEventStreamCreateFlags(ignoringOwnChanges ? kFSEventStreamCreateFlagIgnoreSelf : kFSEventStreamCreateFlagNone)
         )!
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)

@@ -7,8 +7,10 @@ import Observation
     let library: Library
     let tray: Tray
     let recorder = ScreenRecorder()
+    let flow: FlowSession
 
     private(set) var isSaving = false
+    private(set) var libraryError: String?
     /// Shortcuts the system refused because another app already holds them.
     private(set) var unavailableShortcuts: Set<ShortcutAction> = []
     /// Global shortcuts are off while one is being recorded, so the new combination reaches the recorder.
@@ -19,6 +21,7 @@ import Observation
     /// Scene actions handed over by SwiftUI, which only exposes them to views.
     @ObservationIgnored var openLibraryWindow: () -> Void = {}
     @ObservationIgnored var openSettingsWindow: () -> Void = {}
+    @ObservationIgnored var openFlowWindow: () -> Void = {}
 
     @ObservationIgnored private let hotKeys = HotKeys()
     @ObservationIgnored private var trayPanel: TrayPanel?
@@ -26,20 +29,46 @@ import Observation
     @ObservationIgnored private var recordingOutline: NSWindow?
     @ObservationIgnored private var recordingCaption = ""
     @ObservationIgnored private var libraryWatcher: DirectoryWatcher?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var isSelecting = false
+    @ObservationIgnored private var screenshotWrite: Task<Void, Never>?
 
     var isTrayVisible: Bool {
-        !tray.captures.isEmpty || tray.savedNote != nil || recorder.isRecording
+        if flow.isCapturing { return flow.editing == nil }
+        return !tray.captures.isEmpty || tray.savedNote != nil || recorder.isRecording
     }
 
-    init(preferences: Preferences = Preferences(), tray: Tray = Tray()) {
+    var canRestartForUpdate: Bool {
+        !isSaving && !isSelecting && overlay == nil && !recorder.isRecording
+            && flow.phase == .idle && tray.captures.isEmpty
+    }
+
+    init(preferences: Preferences = Preferences(), tray: Tray = Tray(), flow: FlowSession = FlowSession()) {
         self.preferences = preferences
         self.tray = tray
+        self.flow = flow
         library = Library(root: preferences.libraryRoot)
+        library.onError = { [weak self] error in self?.present(error) }
     }
 
     func start() {
-        attempt { try library.open(preferences.libraryRoot) }
-        watchLibrary()
+        do {
+            try library.prepare(preferences.libraryRoot)
+            watchLibrary()
+            refreshLibrary(reportErrors: true)
+        } catch {
+            libraryError = error.localizedDescription
+            present(error)
+        }
+        attempt { try flow.recover() }
+        flow.onInterruption = { [weak self] in self?.showFlow() }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flow.stop()
+                self?.flow.persist()
+                self?.flushEdits()
+            }
+        }
         trayPanel = TrayPanel(model: self)
         registerShortcuts()
         recorder.onInterruption = { [unowned self] error in
@@ -51,19 +80,22 @@ import Observation
     // MARK: Capturing
 
     func captureArea() {
+        guard flow.editing == nil else { return }
         select(for: .screenshot) { [unowned self] selection in
-            attempt { try addScreenshot(selection.snapshot, cropping: selection.rect, caption: selection.source) }
+            addScreenshot(selection.snapshot, cropping: selection.rect, caption: selection.source)
         }
     }
 
     func captureScreen() {
-        guard overlay == nil, hasScreenAccess() else { return }
+        guard !isSelecting, overlay == nil, flow.editing == nil, hasScreenAccess() else { return }
+        isSelecting = true
         Task {
+            defer { isSelecting = false }
             do {
-                let snapshots = try await ScreenCapturer.snapshots()
-                guard let snapshot = snapshots.first(where: { $0.screen == NSScreen.underPointer }) else { return }
+                guard let screen = NSScreen.underPointer,
+                      let snapshot = try await ScreenCapturer.snapshots(on: screen).first else { return }
                 let frontWindow = ScreenCapturer.windows(on: snapshot.screen).first?.title ?? ""
-                try addScreenshot(snapshot, cropping: CGRect(origin: .zero, size: snapshot.screen.frame.size), caption: frontWindow)
+                addScreenshot(snapshot, cropping: CGRect(origin: .zero, size: snapshot.screen.frame.size), caption: frontWindow)
             } catch {
                 present(error)
             }
@@ -71,6 +103,7 @@ import Observation
     }
 
     func toggleRecording() {
+        guard !flow.isCapturing else { return }
         guard recorder.isRecording else {
             select(for: .recording) { [unowned self] selection in
                 Task {
@@ -96,8 +129,10 @@ import Observation
     }
 
     private func select(for purpose: SelectionOverlay.Purpose, onSelect: @escaping (ScreenSelection) -> Void) {
-        guard overlay == nil, hasScreenAccess() else { return }
+        guard !isSelecting, overlay == nil, hasScreenAccess() else { return }
+        isSelecting = true
         Task {
+            defer { isSelecting = false }
             do {
                 overlay = SelectionOverlay(snapshots: try await ScreenCapturer.snapshots(), purpose: purpose, onSelect: onSelect) {
                     self.overlay = nil
@@ -108,11 +143,25 @@ import Observation
         }
     }
 
-    private func addScreenshot(_ snapshot: ScreenSnapshot, cropping rect: CGRect, caption: String) throws {
+    private func addScreenshot(_ snapshot: ScreenSnapshot, cropping rect: CGRect, caption: String) {
         guard let image = snapshot.cropped(to: rect) else { return }
-        let url = try tray.newCaptureURL(extension: "png")
-        try image.writePNG(to: url, scale: snapshot.scale)
-        tray.add(url, caption: caption)
+        let time = flow.isCapturing ? flow.elapsed : nil
+        // Shift-captures must reach the tray in selection order, without encoding PNGs on the UI thread.
+        screenshotWrite = Task { [previous = screenshotWrite, scale = snapshot.scale] in
+            await previous?.value
+            do {
+                let url = try time == nil ? tray.newCaptureURL(extension: "png") : flow.directory.appending(path: "\(UUID()).png")
+                try await Task.detached { try image.writePNG(to: url, scale: scale) }.value
+                if let time {
+                    flow.add(url: url, time: time, caption: caption)
+                    if flow.autoMarkup && flow.isCapturing && overlay == nil { markUpLatest() }
+                } else {
+                    tray.add(url, caption: caption)
+                }
+            } catch {
+                present(error)
+            }
+        }
     }
 
     private func showRecordingOutline(around selection: ScreenSelection) {
@@ -156,20 +205,55 @@ import Observation
         return false
     }
 
+    // MARK: Flow
+
+    func showFlow() {
+        showWindow(openFlowWindow)
+    }
+
+    func startFlow(using source: SpeechSource) async throws {
+        guard !recorder.isRecording, overlay == nil, !isSelecting, hasScreenAccess() else { return }
+        tray.isComposing = false
+        try await flow.start(using: source)
+    }
+
+    func markUpLatest() {
+        guard flow.isCapturing, let shot = flow.draft.shots.last else { return }
+        flow.editing = shot.id
+        showFlow()
+    }
+
+    func finishFlow() {
+        guard flow.isCapturing, flow.editing == nil, overlay == nil, !isSelecting else { return }
+        flow.stop()
+        showFlow()
+        Task {
+            await screenshotWrite?.value
+            flow.transcribe()
+        }
+    }
+
     // MARK: Notes
 
     func addNote() {
-        guard !tray.captures.isEmpty else { return NSSound.beep() }
-        tray.compose()
+        Task {
+            await screenshotWrite?.value
+            if flow.isCapturing { return markUpLatest() }
+            guard !tray.captures.isEmpty else { return NSSound.beep() }
+            tray.compose()
+        }
     }
 
     func saveNote() {
-        guard !isSaving, !tray.captures.isEmpty else { return }
+        guard !isSaving, !tray.captures.isEmpty, !library.folders.isEmpty else { return }
         isSaving = true
         Task {
             defer { isSaving = false }
             do {
-                tray.finish(saving: try await library.save(text: tray.text, captures: tray.captures, inFolderNamed: preferences.folderName))
+                await screenshotWrite?.value
+                let captures = tray.captures
+                let note = try await library.save(text: tray.text, captures: captures, inFolderNamed: preferences.folderName)
+                tray.finish(saving: note, captures: captures)
             } catch {
                 present(error)
             }
@@ -177,30 +261,30 @@ import Observation
     }
 
     func setDone(_ isDone: Bool, for notes: [Note]) {
-        attempt {
-            for var note in notes {
-                note.isDone = isDone
-                try library.update(note)
-            }
+        attempt { try library.setDone(isDone, for: notes) }
+    }
+
+    func flushEdits() {
+        attempt { try library.flush() }
+    }
+
+    @discardableResult func copyPrompt(for folder: Folder) -> Bool {
+        copyPrompt(preferences.prompt(for: folder, root: library.root))
+    }
+
+    @discardableResult func copyPrompt(for notes: [Note]) -> Bool {
+        copyPrompt(preferences.prompt(for: notes, root: library.root))
+    }
+
+    private func copyPrompt(_ prompt: String) -> Bool {
+        do {
+            try library.flush()
+            copy(prompt)
+            return true
+        } catch {
+            present(error)
+            return false
         }
-    }
-
-    /// The instruction to paste into an AI agent so it works through a folder.
-    func prompt(for folder: Folder) -> String {
-        """
-        Read `\(folder.indexURL.path)` and make a plan for implementing every open item in it. \
-        View each capture it references before planning.
-        """
-    }
-
-    /// The instruction to paste into an AI agent so it works through the chosen notes only.
-    func prompt(for notes: [Note]) -> String {
-        """
-        Make a plan for implementing the UI feedback in these folders. In each one, read `note.md` and view \
-        every capture it references before planning. `\(library.root.path)/README.md` explains the format.
-
-        \(notes.map { "- `\($0.url.path)`" }.joined(separator: "\n"))
-        """
     }
 
     func copy(_ string: String) {
@@ -217,21 +301,51 @@ import Observation
         }
     }
 
+    /// Copies the feedback for captures just dropped into a chat, to paste beside them. Leaves the clipboard alone when there is none.
+    func copyFeedback(_ groups: [(text: String, captures: [Capture])]) {
+        let text = Note.chatText(groups)
+        if !text.isEmpty { copy(text) }
+    }
+
     func moveLibrary(to root: URL) {
         attempt {
             try library.open(root)
+            libraryError = nil
             preferences.libraryRoot = root
+            validateDestination()
             watchLibrary()
+        }
+    }
+
+    func validateDestination() {
+        if !library.folders.contains(where: { $0.path == preferences.folderName }) {
+            preferences.folderName = Library.inboxName
         }
     }
 
     /// Keeps the library and its indexes current while AI agents and other apps change notes on disk.
     private func watchLibrary() {
+        refreshTask?.cancel()
         libraryWatcher?.stop()
-        libraryWatcher = DirectoryWatcher(url: library.root) { [unowned self] in
-            // A failure here is usually a change caught half-written, and the write that completes it is reported too.
-            // Opening the library reloads again and shows any error that lasts.
-            try? library.reload()
+        libraryWatcher = DirectoryWatcher(url: library.root, ignoringOwnChanges: true) { [weak self] in
+            self?.refreshLibrary()
+        }
+    }
+
+    private func refreshLibrary(reportErrors: Bool = false) {
+        refreshTask?.cancel()
+        refreshTask = Task {
+            do {
+                try await library.refresh()
+                guard !Task.isCancelled else { return }
+                libraryError = nil
+                validateDestination()
+            } catch {
+                // A watcher can see a half-written file. Report persistent failures on explicit open.
+                guard !Task.isCancelled else { return }
+                if library.folders.isEmpty { libraryError = error.localizedDescription }
+                if reportErrors { present(error) }
+            }
         }
     }
 
@@ -256,13 +370,14 @@ import Observation
         case .captureScreen: captureScreen()
         case .record: toggleRecording()
         case .addNote: addNote()
+        case .flow: flow.isCapturing ? finishFlow() : showFlow()
         }
     }
 
     // MARK: Windows
 
     func showLibrary() {
-        attempt { try library.reload() }
+        if libraryWatcher != nil { refreshLibrary(reportErrors: true) }
         showWindow(openLibraryWindow)
     }
 

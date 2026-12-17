@@ -31,11 +31,12 @@ struct ScreenWindow {
 
 enum ScreenCapturer {
     /// Snappy's own windows are left out, so the tray never shows up in a capture.
-    static func snapshots() async throws -> [ScreenSnapshot] {
+    static func snapshots(on target: NSScreen? = nil) async throws -> [ScreenSnapshot] {
         let content = try await SCShareableContent.current
         var snapshots: [ScreenSnapshot] = []
         for display in content.displays {
-            guard let screen = NSScreen.screens.first(where: { $0.displayID == display.displayID }) else { continue }
+            guard let screen = NSScreen.screens.first(where: { $0.displayID == display.displayID }),
+                  target == nil || target == screen else { continue }
             let configuration = SCStreamConfiguration()
             configuration.width = Int(screen.frame.width * screen.backingScaleFactor)
             configuration.height = Int(screen.frame.height * screen.backingScaleFactor)

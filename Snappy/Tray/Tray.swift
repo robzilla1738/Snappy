@@ -34,6 +34,11 @@ import Observation
 
     var focused: Capture? { focusedIndex.map { captures[$0] } }
 
+    func setContext(_ text: String, for id: Capture.ID) {
+        guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
+        captures[index].context = text
+    }
+
     /// Captures are numbered in the order they were taken, the order they are saved in.
     var focusedNumber: Int? { focusedIndex.map { $0 + 1 } }
 
@@ -59,6 +64,7 @@ import Observation
 
     func discardAll() throws {
         try captures.forEach { try files.removeItem(at: $0.url) }
+        captures = []
         reset()
     }
 
@@ -69,13 +75,14 @@ import Observation
     }
 
     /// Clears the tray after its captures moved into `note`.
-    func finish(saving note: Note) {
+    func finish(saving note: Note, captures saved: [Capture]) {
+        let ids = Set(saved.map(\.id))
+        captures.removeAll { ids.contains($0.id) }
         reset()
         savedNote = note
     }
 
     private func reset() {
-        captures = []
         text = ""
         isComposing = false
         isExpanded = true

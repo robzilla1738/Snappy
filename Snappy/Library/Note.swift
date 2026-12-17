@@ -7,9 +7,18 @@ nonisolated struct Capture: Identifiable, Hashable {
     var note = ""
     /// What the capture shows, such as the app and window it came from. Written for whoever reads the note later.
     var caption = ""
+    var context = ""
 
     var id: String { url.path }
     var isVideo: Bool { url.pathExtension == "mp4" }
+
+    fileprivate var contextBlock: String? {
+        guard !context.isEmpty else { return nil }
+        // A pasted Markdown snippet may contain fences of its own.
+        let longest = context.matches(of: /`+/).map { $0.output.count }.max() ?? 0
+        let fence = String(repeating: "`", count: max(3, longest + 1))
+        return "\(fence)snappy-context\n\(context)\n\(fence)"
+    }
 
     /// Still frames of a recording, for tools that cannot play video.
     var framesDirectory: URL { url.deletingPathExtension().appendingPathExtension("frames") }
@@ -45,7 +54,7 @@ nonisolated struct Note: Identifiable, Hashable {
     }
 }
 
-extension Note {
+nonisolated extension Note {
     private static let dateStyle = Date.ISO8601FormatStyle(timeZone: .current)
 
     var markdown: String {
@@ -63,14 +72,40 @@ extension Note {
             blocks.append(capture.isVideo
                 ? "[\(capture.caption.isEmpty ? name : capture.caption)](\(path)) · still frames in `\(pathPrefix)\(capture.framesDirectory.lastPathComponent)/`"
                 : "![\(capture.caption)](\(path))")
+            if let context = capture.contextBlock { blocks.append(context) }
             if !capture.note.isEmpty { blocks.append(capture.note) }
         }
         return blocks
     }
 
+    /// Feedback to paste into a chat beside captures dropped there in the same order.
+    /// Each group is a note's text and the captures of it being dropped.
+    static func chatText(_ groups: [(text: String, captures: [Capture])]) -> String {
+        let isNumbered = groups.flatMap(\.captures).count > 1
+        var number = 0
+        return groups
+            .map { text, captures in
+                ([text] + captures.map { capture in
+                    number += 1
+                    let feedback = isNumbered && !capture.note.isEmpty ? "Capture \(number): \(capture.note)" : capture.note
+                    guard let context = capture.contextBlock else { return feedback }
+                    if feedback.isEmpty {
+                        return isNumbered ? "Capture \(number) context:\n\n\(context)" : "Context:\n\n\(context)"
+                    }
+                    return "\(feedback)\n\nContext:\n\n\(context)"
+                })
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n\n")
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n---\n\n")
+    }
+
     /// Reads the contents of a `note.md` leniently, since people and AI agents edit it by hand.
     init(directory: URL, markdown: String) throws {
-        var lines = markdown.components(separatedBy: .newlines)[...]
+        // Split only at the document's line ending. Context may itself contain mixed line endings.
+        let newline = String(markdown.first(where: \.isNewline) ?? "\n")
+        var lines = markdown.components(separatedBy: newline)[...]
         var created = try directory.resourceValues(forKeys: [.creationDateKey]).creationDate ?? .now
         var isDone = false
 
@@ -89,9 +124,19 @@ extension Note {
 
         var text: [String] = []
         var sections: [(url: URL, lines: [String])] = []
+        var fence: Substring?
         for line in lines {
+            if let marker = line.firstMatch(of: /^ {0,3}(`{3,}|~{3,})/) {
+                if let open = fence {
+                    if marker.1.hasPrefix(open), line[marker.range.upperBound...].allSatisfy(\.isWhitespace) {
+                        fence = nil
+                    }
+                } else {
+                    fence = marker.1
+                }
+            }
             // A heading only starts a capture when it names a file in the note, so "## " in feedback stays feedback.
-            if line.hasPrefix("## ") {
+            if fence == nil, line.hasPrefix("## ") {
                 let file = directory.appending(path: line.dropFirst(3).trimmingCharacters(in: .whitespaces))
                 if FileManager.default.fileExists(atPath: file.path) {
                     sections.append((file, []))
@@ -110,15 +155,22 @@ extension Note {
                 let name = url.lastPathComponent
                 var body = lines.drop(while: \.isEmpty)
                 var caption = ""
+                var context = ""
                 if let media = body.first, media.contains("](\(name))") {
                     caption = media.firstMatch(of: /^!?\[(.*?)\]\(/).map { String($0.1) } ?? ""
-                    body = body.dropFirst()
+                    body = body.dropFirst().drop(while: \.isEmpty)
+                    if let marker = body.first?.wholeMatch(of: /(`{3,})snappy-context/),
+                       let end = body.dropFirst().firstIndex(of: String(marker.1)) {
+                        context = body[body.startIndex + 1 ..< end].joined(separator: newline)
+                        body = body[(end + 1)...]
+                    }
                 }
                 return Capture(
                     url: url,
                     note: body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines),
                     // A recording without a caption is linked by its file name.
-                    caption: caption == name ? "" : caption
+                    caption: caption == name ? "" : caption,
+                    context: context
                 )
             }
         )

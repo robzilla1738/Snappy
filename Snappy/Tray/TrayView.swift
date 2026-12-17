@@ -9,10 +9,14 @@ struct TrayView: View {
 
     var body: some View {
         GlassEffectContainer {
-            HStack(alignment: .bottom, spacing: 8) {
-                if edge == .left { strip }
-                if tray.isComposing { ComposerView(model: model) }
-                if edge == .right { strip }
+            if model.flow.isCapturing {
+                FlowBar(model: model)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    if edge == .left { strip }
+                    if tray.isComposing { ComposerView(model: model).disabled(model.isSaving) }
+                    if edge == .right { strip }
+                }
             }
         }
         .animation(.snappy(duration: 0.25), value: tray.isComposing)
@@ -29,8 +33,8 @@ struct TrayView: View {
                 saved(note)
             }
             if !tray.captures.isEmpty {
-                header
-                if tray.isExpanded { thumbnails }
+                header.disabled(model.isSaving)
+                if tray.isExpanded { thumbnails.disabled(model.isSaving) }
                 Button {
                     tray.compose()
                 } label: {
@@ -38,6 +42,7 @@ struct TrayView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
+                .disabled(model.isSaving)
                 .help("Add a note to all captures")
             }
         }
@@ -73,13 +78,15 @@ struct TrayView: View {
     private var thumbnails: some View {
         let rows = CGFloat(tray.captures.count)
         return ScrollView {
-            VStack(spacing: Metrics.thumbnailSpacing) {
+            LazyVStack(spacing: Metrics.thumbnailSpacing) {
                 // Newest on top: the tray grows upward, so captures already there never move.
                 ForEach(Array(tray.captures.enumerated().reversed()), id: \.element.id) { index, capture in
                     TrayThumbnail(capture: capture, number: index + 1, isFocused: tray.isComposing && tray.focusedID == capture.id) {
                         tray.compose(focusing: capture.id)
                     } onRemove: {
                         model.attempt { try tray.remove(capture) }
+                    } onDrop: {
+                        model.copyFeedback([(tray.text, [capture])])
                     }
                     .contextMenu {
                         Button("Copy") { model.copy(capture) }
@@ -129,6 +136,12 @@ struct TrayView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
             Button {
+                if model.copyPrompt(for: [note]) { tray.savedNote = nil }
+            } label: {
+                Text("Copy Prompt").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent)
+            Button {
                 model.copy(note.url.path)
             } label: {
                 Text("Copy Path").frame(maxWidth: .infinity)
@@ -155,6 +168,7 @@ private struct TrayThumbnail: View {
     let isFocused: Bool
     let onSelect: () -> Void
     let onRemove: () -> Void
+    let onDrop: () -> Void
 
     @State private var isHovered = false
 
@@ -170,7 +184,7 @@ private struct TrayThumbnail: View {
                 badge { Text("\(number)").monospacedDigit() }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !capture.note.isEmpty {
+                if !capture.note.isEmpty || !capture.context.isEmpty {
                     badge { Image(systemName: "text.alignleft") }
                         .help("Has its own note")
                 }
@@ -188,6 +202,7 @@ private struct TrayThumbnail: View {
             .onTapGesture(perform: onSelect)
             .onHover { isHovered = $0 }
             .draggable(capture.url)
+            .onDragSessionUpdated { if $0.didDrop { onDrop() } }
             .help("Add a note to this capture")
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Capture \(number)")

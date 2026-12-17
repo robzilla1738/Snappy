@@ -5,6 +5,7 @@ struct ComposerView: View {
     let model: AppModel
 
     @State private var newFolderName: String?
+    @State private var parent: Folder?
     @FocusState private var focus: Field?
 
     private enum Field {
@@ -22,6 +23,14 @@ struct ComposerView: View {
                     .clipShape(.rect(cornerRadius: 8))
             }
             editor
+            if let capture = tray.focused, !capture.isVideo {
+                CaptureContext(capture: capture, text: Binding {
+                    tray.captures.first { $0.id == capture.id }?.context ?? ""
+                } set: {
+                    tray.setContext($0, for: capture.id)
+                })
+                .id(capture.id)
+            }
             footer
         }
         .padding(12)
@@ -103,7 +112,7 @@ struct ComposerView: View {
                     Text("Save  ↩")
                 }
                 .buttonStyle(.glassProminent)
-                .disabled(model.isSaving)
+                .disabled(model.isSaving || model.library.folders.isEmpty)
                 .help("Save all captures and their notes. Shift-Return adds a line.")
             } else {
                 // Finishing one capture's note saves nothing. Only Save, on the note for all captures, does.
@@ -123,28 +132,36 @@ struct ComposerView: View {
         return Menu {
             Picker("Folder", selection: $preferences.folderName) {
                 ForEach(model.library.folders) { folder in
-                    Text(folder.name).tag(folder.name)
+                    Text(folder.path).tag(folder.path)
                 }
             }
             .pickerStyle(.inline)
             .labelsHidden()
             Divider()
             Button("New Folder…") {
+                parent = nil
+                newFolderName = ""
+                focus = .folderName
+            }
+            Button("New Subfolder…") {
+                parent = model.library.folders.first { $0.path == preferences.folderName }
                 newFolderName = ""
                 focus = .folderName
             }
         } label: {
             Label(preferences.folderName, systemImage: "folder")
+                .lineLimit(1)
+                .truncationMode(.head)
         }
         .buttonStyle(.glass)
-        .fixedSize()
-        .help("Folder to save into")
+        .help("Save to \(preferences.folderName)")
     }
 
     private func createFolder() {
         guard let name = newFolderName, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         model.attempt {
-            model.preferences.folderName = try model.library.createFolder(named: name).lastPathComponent
+            let url = try model.library.createFolder(named: name, in: parent)
+            model.preferences.folderName = model.library.folders.first { $0.id == url.path }?.path ?? Library.inboxName
             newFolderName = nil
             focus = .note
         }

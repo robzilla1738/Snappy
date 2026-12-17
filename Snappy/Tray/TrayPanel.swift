@@ -36,7 +36,8 @@ final class TrayPanel {
     private func track() {
         withObservationTracking {
             _ = model.preferences.trayEdge
-            update(isVisible: model.isTrayVisible, isComposing: model.tray.isComposing, captureCount: model.tray.captures.count)
+            let count = model.flow.isCapturing ? model.flow.draft.shots.count : model.tray.captures.count
+            update(isVisible: model.isTrayVisible, isComposing: model.tray.isComposing, captureCount: count)
         } onChange: { [weak self] in
             Task { @MainActor in self?.track() }
         }
@@ -60,7 +61,7 @@ final class TrayPanel {
         }
 
         if isComposing {
-            panel.makeKey()
+            if !panel.isKeyWindow { panel.makeKey() }
         } else if panel.isKeyWindow {
             // Reordering a key panel is how it hands the keyboard back to the app underneath.
             panel.orderOut(nil)
@@ -82,7 +83,8 @@ final class TrayPanel {
     private func place(_ size: CGSize) {
         guard let visible = screen?.visibleFrame else { return }
         let x = model.preferences.trayEdge == .right ? visible.maxX - size.width : visible.minX
-        panel.setFrame(CGRect(origin: CGPoint(x: x, y: visible.minY), size: size), display: true)
+        let frame = CGRect(origin: CGPoint(x: x, y: visible.minY), size: size)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 }
 

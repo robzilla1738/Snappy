@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One note, editable in place. Every edit is written straight back to its `note.md`.
+/// One note, editable in place.
 struct NoteDetail: View {
     let model: AppModel
     let note: Note
@@ -9,7 +9,7 @@ struct NoteDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
+            LazyVStack(alignment: .leading, spacing: 32) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(note.created.formatted(date: .complete, time: .shortened))
                         .font(.subheadline)
@@ -18,8 +18,8 @@ struct NoteDetail: View {
                         .textFieldStyle(.plain)
                         .font(.title3)
                 }
-                ForEach(note.captures.indices, id: \.self) { index in
-                    section(for: note.captures[index], number: index + 1, note: binding(\.captures[index].note))
+                ForEach(model.library.current(note).captures.enumerated(), id: \.element.id) { index, capture in
+                    section(for: capture, at: index)
                 }
             }
             .padding(24)
@@ -28,17 +28,15 @@ struct NoteDetail: View {
         }
     }
 
-    private func section(for capture: Capture, number: Int, note: Binding<String>) -> some View {
-        // Sized from the file header, so the page does not jump when the image finishes loading.
-        let size = capture.screenSize?.points
-        return VStack(alignment: .leading, spacing: 10) {
-            CaptureImage(capture: capture, maxPixelSize: 1600)
-                .aspectRatio(size ?? CGSize(width: 16, height: 10), contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 10))
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator) }
-                .frame(maxWidth: size?.width, maxHeight: min(size?.height ?? 380, 380), alignment: .leading)
+    private func section(for capture: Capture, at index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CapturePreview(url: capture.url)
+                .equatable()
                 .onTapGesture { preview = capture.url }
                 .draggable(capture.url)
+                .onDragSessionUpdated { session in
+                    if session.didDrop { model.copyFeedback([(model.library.current(note).text, [capture])]) }
+                }
                 .contextMenu {
                     Button("Quick Look") { preview = capture.url }
                     Button("Open") { NSWorkspace.shared.open(capture.url) }
@@ -47,18 +45,20 @@ struct NoteDetail: View {
                 }
                 .help("Click to look closer")
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(number)")
+                Text("\(index + 1)")
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
-                    TextField("Note for this capture", text: note, axis: .vertical)
+                    TextField("Note for this capture", text: binding(\.captures[index].note), axis: .vertical)
                         .textFieldStyle(.plain)
                     if !capture.caption.isEmpty {
                         Text(capture.caption)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
+                    CaptureContext(capture: capture, text: binding(\.captures[index].context))
                 }
             }
         }
@@ -66,11 +66,24 @@ struct NoteDetail: View {
 
     private func binding(_ keyPath: WritableKeyPath<Note, String>) -> Binding<String> {
         Binding {
-            note[keyPath: keyPath]
+            model.library.current(note)[keyPath: keyPath]
         } set: { value in
-            var updated = note
-            updated[keyPath: keyPath] = value
-            model.attempt { try model.library.update(updated) }
+            model.library.edit(note.id, keyPath: keyPath, value: value)
         }
+    }
+}
+
+/// Only the file determines the preview, so editing feedback never rereads the image header.
+private struct CapturePreview: View, Equatable {
+    let url: URL
+
+    var body: some View {
+        let capture = Capture(url: url)
+        let size = capture.isVideo ? nil : capture.screenSize?.points
+        CaptureImage(capture: capture, maxPixelSize: 1600)
+            .aspectRatio(size ?? CGSize(width: 16, height: 10), contentMode: .fit)
+            .clipShape(.rect(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator) }
+            .frame(maxWidth: size?.width, maxHeight: min(size?.height ?? 380, 380), alignment: .leading)
     }
 }

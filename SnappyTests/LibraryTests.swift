@@ -138,6 +138,96 @@ struct LibraryTests {
         #expect(library.folders.map(\.notes.count) == [0, 1])
         #expect(library.folders[1].notes[0].captures[0].url.path.hasPrefix(website.url.path))
     }
+
+    @Test func nestedFoldersSurviveRenameReparentAndReopen() async throws {
+        let inbox = try #require(library.folders.first)
+        _ = try library.createFolder(named: "Website")
+        let site = try #require(library.folders.last)
+        _ = try library.createFolder(named: "Inbox", in: site)
+        let child = try #require(library.folders.last)
+        #expect(!child.isInbox)
+        _ = try library.createFolder(named: "Header", in: child)
+        let leaf = try #require(library.folders.last)
+        #expect(throws: CocoaError.self) { try library.move(site, into: leaf) }
+        #expect(throws: CocoaError.self) { try library.rename(inbox, to: "Other") }
+        #expect(throws: CocoaError.self) { try library.createFolder(named: "..", in: site) }
+
+        var capture = try pendingCapture(named: "header.png")
+        capture.context = "NavigationBar.swift:44"
+        let note = try await library.save(text: "Spacing", captures: [capture], inFolderNamed: leaf.path)
+        #expect(try String(contentsOf: site.indexURL, encoding: .utf8).contains("Inbox/index.md"))
+        #expect(try String(contentsOf: child.indexURL, encoding: .utf8).contains("Header/index.md"))
+        #expect(try String(contentsOf: leaf.indexURL, encoding: .utf8).contains(capture.context))
+        #expect(library.folders.filter(site.contains).notes(done: false, matching: "navigationbar") == [note])
+
+        _ = try library.rename(child, to: "Design")
+        _ = try library.move(site, into: inbox)
+        try library.open(root)
+        #expect(library.folders.map(\.path) == ["Inbox", "Inbox/Website", "Inbox/Website/Design", "Inbox/Website/Design/Header"])
+        let moved = try #require(library.folders.last?.notes.first)
+        #expect(moved.captures.first?.context == capture.context)
+        #expect(moved.url.path.contains("/Inbox/Website/Design/Header/"))
+    }
+
+    @Test func rapidEditsAreCoalescedAndPreserveExternalStatus() async throws {
+        let note = try await library.save(text: "Draft", captures: [try pendingCapture(named: "draft.png")], inFolderNamed: "Inbox")
+        let original = try String(contentsOf: note.fileURL, encoding: .utf8)
+        for index in 1...100 {
+            library.edit(note.id, keyPath: \.text, value: "Edit \(index)")
+        }
+        library.edit(note.id, keyPath: \.captures[0].context, value: "View.swift:18")
+        #expect(try String(contentsOf: note.fileURL, encoding: .utf8) == original)
+        try original.replacing("status: open", with: "status: done").write(to: note.fileURL, atomically: true, encoding: .utf8)
+        try library.flush()
+        let saved = try Note(directory: note.url, markdown: String(contentsOf: note.fileURL, encoding: .utf8))
+        #expect(saved.text == "Edit 100")
+        #expect(saved.captures.first?.context == "View.swift:18")
+        #expect(saved.isDone)
+        #expect(try !String(contentsOf: root.appending(path: "Inbox/index.md"), encoding: .utf8).contains("Edit 100"))
+    }
+
+    @Test func rapidSavesKeepDistinctNotesAndOnlyIndexOpenItems() async throws {
+        let first = try await library.save(text: "First", captures: [try pendingCapture(named: "1.png")], inFolderNamed: "Inbox")
+        let second = try await library.save(text: "Second", captures: [try pendingCapture(named: "2.png")], inFolderNamed: "Inbox")
+        #expect(first.id != second.id)
+        library.edit(first.id, keyPath: \.text, value: "Revised")
+        try library.setDone(true, for: [first, second])
+        try await library.refresh()
+        #expect(library.folders.first?.openCount == 0)
+        #expect(library.folders.first?.notes.count == 2)
+        #expect(try String(contentsOf: first.fileURL, encoding: .utf8).contains("Revised"))
+    }
+
+    @Test func scanSkipsSymbolicLinksAndFrames() async throws {
+        let note = try await library.save(text: "Visible", captures: [], inFolderNamed: "Inbox")
+        try FileManager.default.createDirectory(at: note.url.appending(path: "1.frames"), withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: root.appending(path: "Inbox/Loop"), withDestinationURL: root)
+        try await library.refresh()
+        #expect(library.folders.map(\.path) == ["Inbox"])
+    }
+}
+
+struct ChatTextTests {
+    private func capture(_ name: String, note: String = "") -> Capture {
+        Capture(url: URL(filePath: "/notes/\(name)"), note: note)
+    }
+
+    @Test func oneCaptureNeedsNoNumber() {
+        #expect(Note.chatText([("Tighten the header.", [capture("1.png", note: "Logo is clipped.")])]) == "Tighten the header.\n\nLogo is clipped.")
+    }
+
+    @Test func capturesAreNumberedInDropOrderAcrossNotes() {
+        let text = Note.chatText([
+            ("Tighten the header.", [capture("a/1.png"), capture("a/2.png", note: "Logo is clipped.")]),
+            ("", [capture("b/1.png", note: "Button is off center.")]),
+        ])
+
+        #expect(text == "Tighten the header.\n\nCapture 2: Logo is clipped.\n\n---\n\nCapture 3: Button is off center.")
+    }
+
+    @Test func noFeedbackIsEmpty() {
+        #expect(Note.chatText([("", [capture("1.png")])]).isEmpty)
+    }
 }
 
 struct TrayTests {

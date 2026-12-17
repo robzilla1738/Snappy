@@ -11,7 +11,11 @@ let scratch = FileManager.default.temporaryDirectory.appending(path: "SnappySnap
 func makeModel() throws -> AppModel {
     let preferences = Preferences(defaults: UserDefaults(suiteName: UUID().uuidString)!)
     preferences.libraryRoot = scratch.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-    let model = AppModel(preferences: preferences, tray: Tray(directory: preferences.libraryRoot.appending(path: ".pending", directoryHint: .isDirectory)))
+    let model = AppModel(
+        preferences: preferences,
+        tray: Tray(directory: preferences.libraryRoot.appending(path: ".pending", directoryHint: .isDirectory)),
+        flow: FlowSession(directory: scratch.appending(path: UUID().uuidString, directoryHint: .isDirectory))
+    )
     try model.library.open(preferences.libraryRoot)
     return model
 }
@@ -29,6 +33,11 @@ func mockScreenshot(size: CGSize, accent: NSColor) -> CGImage {
     context.fill(CGRect(x: 0, y: 0, width: size.width * 0.22, height: size.height - 72))
     context.setFillColor(accent.cgColor)
     context.fill(CGRect(x: size.width - 180, y: size.height - 54, width: 140, height: 36))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    NSString(string: "Publish").draw(at: CGPoint(x: size.width - 148, y: size.height - 48),
+                                    withAttributes: [.font: NSFont.boldSystemFont(ofSize: 20), .foregroundColor: NSColor.white])
+    NSGraphicsContext.restoreGraphicsState()
     context.setFillColor(NSColor(white: 0.86, alpha: 1).cgColor)
     for row in 0..<4 {
         context.fill(CGRect(x: size.width * 0.27, y: size.height - 150 - CGFloat(row) * 90, width: size.width * 0.6, height: 44))
@@ -74,6 +83,7 @@ func render(
     controller.sceneBridgingOptions = .all
     let window = SnapshotPanel(contentViewController: controller)
     window.styleMask = isTitled ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView] : [.borderless, .nonactivatingPanel]
+    if isTitled { window.title = name.hasPrefix("library") ? "Pricing" : name.hasPrefix("flow") ? "Flow" : "Snappy" }
     window.appearance = NSAppearance(named: appearance)
     window.level = .floating
     window.hidesOnDeactivate = false
@@ -112,7 +122,7 @@ func renderTray(appearance: NSAppearance.Name) async throws {
     model.tray.isExpanded = false
     try await render(tray, named: "tray-collapsed", appearance: appearance)
 
-    model.tray.finish(saving: Note(url: model.library.root.appending(path: "Harness Website/2026-11-10-130211"), created: .now))
+    model.tray.finish(saving: Note(url: model.library.root.appending(path: "Harness Website/2026-11-10-130211"), created: .now), captures: model.tray.captures)
     try await render(tray, named: "tray-saved", appearance: appearance)
 }
 
@@ -121,26 +131,27 @@ func renderLibrary(appearance: NSAppearance.Name) async throws {
     try addCaptures(to: model.tray)
     model.tray.compose(focusing: model.tray.captures[1].id)
     model.tray.note = "The avatar is clipped on the right edge."
+    model.tray.setContext("Pricing/Header.swift:42\nHStack(spacing: 16) { … }", for: model.tray.captures[0].id)
+    _ = try model.library.createFolder(named: "Harness Website")
+    _ = try model.library.createFolder(named: "Pricing", in: model.library.folders.first { $0.name == "Harness Website" })
     _ = try await model.library.save(
         text: "Tighten the header spacing and make the call to action primary.",
         captures: model.tray.captures,
-        inFolderNamed: "Harness Website"
+        inFolderNamed: "Harness Website/Pricing"
     )
-    // Notes are named for the second they were saved in.
-    try await Task.sleep(for: .seconds(1.1))
     try addCaptures(to: model.tray)
     _ = try await model.library.save(
         text: "Sidebar icons are misaligned with their labels.",
         captures: Array(model.tray.captures.suffix(1)),
-        inFolderNamed: "Harness Website"
+        inFolderNamed: "Harness Website/Pricing"
     )
     _ = try model.library.createFolder(named: "Aux")
 
-    let folder = model.library.folders.first { $0.name == "Harness Website" }
+    let folder = model.library.folders.first { $0.name == "Pricing" }
     let notes = folder?.notes.map(\.id) ?? []
     try await render(
         LibraryView(model: model, folderID: folder?.id, selection: Set(notes.suffix(1))).frame(width: 1120, height: 720),
-        named: "library", appearance: appearance, isTitled: true
+        named: "library", appearance: appearance, isTitled: true, isKey: true
     )
     try await render(
         LibraryView(model: model, folderID: folder?.id, selection: Set(notes)).frame(width: 1120, height: 720),
@@ -156,6 +167,7 @@ func renderLibrary(appearance: NSAppearance.Name) async throws {
     }
     print(try String(contentsOf: folder!.indexURL, encoding: .utf8))
     try await render(SettingsView(model: model), named: "settings", appearance: appearance, isTitled: true)
+    try await render(PromptEditor(preferences: model.preferences), named: "prompts", appearance: appearance, isKey: true)
 }
 
 func renderOverlay() async throws {
@@ -296,14 +308,89 @@ func renderTrayPanel() async throws {
     print("screen:", NSScreen.underPointer?.visibleFrame ?? .zero)
 }
 
+func renderFlow(appearance: NSAppearance.Name) async throws {
+    let model = try makeModel()
+    let flow = model.flow
+    let view = FlowView(model: model).frame(width: 850, height: 640)
+    try await render(view, named: "flow-setup", appearance: appearance, isTitled: true, isKey: true)
+    try FileManager.default.createDirectory(at: flow.directory, withIntermediateDirectories: true)
+    let shot = FlowShot(id: UUID(), time: 18, caption: "Safari — Pricing", filename: "capture.png",
+                        feedback: "Move the Publish button closer to the page title.")
+    let url = flow.directory.appending(path: shot.filename)
+    try mockScreenshot(size: CGSize(width: 1440, height: 720), accent: .systemBlue).writePNG(to: url, scale: 2)
+    if CommandLine.arguments.contains("--check-ocr") {
+        let text = try await CaptureContext.recognizeText(in: url)
+        print("On-device screenshot text:", text)
+    }
+    let draft = FlowDraft(title: "Pricing page", overview: "Keep the page actions together.", shots: [shot], transcribed: true)
+    try JSONEncoder().encode(draft).write(to: flow.directory.appending(path: "session.json"))
+    try flow.recover()
+    flow.message = nil
+    try await render(view, named: "flow-review", appearance: appearance, isTitled: true, isKey: true)
+    try await render(view, named: "flow-markup", appearance: appearance, isTitled: true, isKey: true) { window in
+        flow.editing = shot.id
+        try await Task.sleep(for: .milliseconds(700))
+        guard flow.editing == shot.id else { throw CocoaError(.userCancelled) }
+        try await click(at: CGPoint(x: 310, y: 50), in: window)
+        mouse(.leftMouseDown, at: CGPoint(x: 724, y: 192), in: window)
+        for step in 1...32 {
+            try await Task.sleep(for: .milliseconds(12))
+            let angle = CGFloat(step) * .pi / 16
+            mouse(.leftMouseDragged, at: CGPoint(x: 774 - 50 * cos(angle), y: 192 + 19 * sin(angle)), in: window)
+        }
+        mouse(.leftMouseUp, at: CGPoint(x: 724, y: 192), in: window)
+        try await Task.sleep(for: .milliseconds(350))
+    }
+}
+
+/// Measure the library work behind an edit burst separately from its single disk commit.
+func checkLargeLibrary() async throws {
+    let library = try makeModel().library
+    let inbox = library.folders[0]
+    for index in 0..<1000 {
+        let directory = inbox.url.appending(path: "item-\(index)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let note = Note(url: directory, created: .now, text: "Feedback \(index)")
+        try note.markdown.write(to: note.fileURL, atomically: false, encoding: .utf8)
+    }
+    try await library.refresh()
+    let note = library.folders[0].notes[0]
+    let clock = ContinuousClock()
+    let typing = clock.measure {
+        for index in 1...500 { library.edit(note.id, keyPath: \.text, value: "Edit \(index)") }
+    }
+    let commit = try clock.measure { try library.flush() }
+    let refresh = try await clock.measure { try await library.refresh() }
+    guard library.folders[0].notes.count == 1000,
+          try String(contentsOf: inbox.indexURL, encoding: .utf8).contains("Edit 500") else {
+        throw CocoaError(.fileReadCorruptFile)
+    }
+    print("1,000 notes: 500 edits \(typing), one commit \(commit), background refresh \(refresh)")
+}
+
 NSApplication.shared.setActivationPolicy(.accessory)
 Task {
     do {
+        if CommandLine.arguments.contains("--check-speech") {
+            guard let model = ParakeetInstall.detected else { throw FlowError.missingModel }
+            let audio = URL(filePath: "build/flow-sample.wav")
+            let segments = try await LocalParakeet.transcribe(audio: audio, modelDirectory: model)
+            guard !segments.isEmpty else { throw FlowError.emptyTranscript }
+            for segment in segments { print(segment.start, segment.end, segment.text) }
+            exit(EXIT_SUCCESS)
+        }
+        if CommandLine.arguments.contains("--stress") {
+            try await checkLargeLibrary()
+            exit(EXIT_SUCCESS)
+        }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try await renderFlow(appearance: appearance)
+            if CommandLine.arguments.contains("--flow-only") { continue }
             try await renderTray(appearance: appearance)
             try await renderLibrary(appearance: appearance)
         }
+        if CommandLine.arguments.contains("--library-only") || CommandLine.arguments.contains("--flow-only") { exit(EXIT_SUCCESS) }
         try await renderOverlay()
         try await renderTrayPanel()
         try await renderOverlayPanels()
