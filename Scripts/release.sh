@@ -39,7 +39,10 @@ ditto LICENSE "$APP/Contents/Resources/LICENSE.txt"
 ditto "$TOOLS/../LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 [[ $(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist") == "$ACCOUNT" ]]
 [[ $("$TOOLS/generate_keys" --account "$ACCOUNT" -p) == "$(plutil -extract SUPublicEDKey raw -o - "$APP/Contents/Info.plist")" ]]
-lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/Snappy"
+[[ $(plutil -extract SUFeedURL raw -o - "$APP/Contents/Info.plist") == "https://raw.githubusercontent.com/robzilla1738/Snappy/main/updates/appcast.xml" ]]
+for arch in arm64 x86_64; do
+  xcrun lipo -verify_arch "$arch" "$APP/Contents/MacOS/Snappy"
+done
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
 DMG="$OUT/Snappy-$VERSION.dmg"
 

@@ -13,7 +13,7 @@
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/robzilla1738/snappy-updates/main/appcast.xml</string>
+	<string>https://raw.githubusercontent.com/robzilla1738/Snappy/main/updates/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>FmkAT6WF7GQZkUUU4u9p26FqdPD7M0SMKAr36OEh2qs=</string>
 </dict>

@@ -8,6 +8,8 @@ Snappy is a macOS menu bar app for turning screenshots, screen recordings and sp
 
 Requires macOS 26 or later. Open the DMG, drag Snappy into Applications and launch it. Allow Screen & System Audio Recording when prompted. Microphone access is requested separately when starting a narrated Flow.
 
+If you use 1.0.0, install the latest DMG once to switch to the new update feed. Starting with 1.1.0, use **Check for Updates…** in the menu bar.
+
 - **Control-Shift-S** captures an area. Press Space to select a window, or hold Shift to take several shots.
 - **Control-Shift-R** starts or stops a screen recording.
 - **Control-Shift-N** opens the note composer. Add feedback to everything or select a thumbnail to comment on just that capture.
@@ -39,7 +41,7 @@ xcodebuild -scheme Snappy -destination 'platform=macOS' -derivedDataPath build C
 
 The built app is in `build/Build/Products/Debug/`. Run `xcodegen generate` after changing `project.yml` or adding sources. Ad hoc builds may need fresh permission grants after a rebuild.
 
-For official releases, `Scripts/release.sh` builds a universal app, notarizes and staples the app and disk image, and signs the Sparkle update. Publish the versioned DMG, ZIP and checksums before publishing `sparkle/appcast.xml` to [the update feed](https://github.com/robzilla1738/snappy-updates). Forks should replace the bundle identifier, signing identity, public key and feed before distribution.
+For official releases, `Scripts/release.sh` builds a universal app, notarizes and staples the app and disk image, and signs the Sparkle update. Publish the versioned DMG, ZIP and checksums before committing the generated `sparkle/appcast.xml` to `updates/appcast.xml` on `main` in this repository. Forks should replace the bundle identifier, signing identity, public key and feed before distribution.
 
 ## Credits
 
