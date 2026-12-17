@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Snappy</title>
+        <item>
+            <title>1.1.0</title>
+            <pubDate>Thu, 17 Dec 2026 14:57:02 -0600</pubDate>
+            <link>https://github.com/robzilla1738/Snappy</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/robzilla1738/Snappy/releases/tag/v1.1.0</sparkle:fullReleaseNotesLink>
+            <sparkle:version>2</sparkle:version>
+            <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/robzilla1738/Snappy/releases/download/v1.1.0/Snappy-1.1.0.zip" length="3206892" type="application/octet-stream" sparkle:edSignature="tEEY0HdvOg/QxwebuOX8tLW51hb+vvuo4EDUCLQJDjQG6u5D1U6lrl0Cqn2T5y78BjkqIXNHJr+KAtSZ/SmtBA=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: puMSWodJLgn2Pb9XNboheWagoSdbD+WD8WZbbn9RgQ/ejWacjLJGgnG/KyavAm2xAvhHPawQZ9zaFtDzySfwAw==
+length: 1235
+-->
